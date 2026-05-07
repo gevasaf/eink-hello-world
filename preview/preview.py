@@ -4,25 +4,78 @@ preview.py — PC preview for hello_eink.ino
 
 Renders the 800x480 1-bit layout:
   Left  panel: Hello, World!
-  Right panel: Tel Aviv weather (mock data — matches what the device fetches live)
+  Right panel: Tel Aviv live weather (fetched from wttr.in — no API key needed)
 
 Usage:
     pip install -r requirements.txt
-    python preview.py           # saves preview.png
+    python preview.py           # fetches real weather, saves preview.png
     python preview.py --show    # also opens the image
-    python preview.py --weather "Rain,14,12,80,3.5"  # override mock data
+    python preview.py --weather "Rain,14,12,80,3.5"  # override with manual data
       format: condition,temp,feels_like,humidity,wind_mps
       conditions: Clear | Clouds | PartlyCloudy | Rain | Thunderstorm | Snow | Mist
 """
 
 import argparse
+import json
 import math
+import urllib.request
 from pathlib import Path
 
 try:
     from PIL import Image, ImageDraw, ImageFont
 except ImportError:
     raise SystemExit("Pillow not installed. Run: pip install -r requirements.txt")
+
+# ---------------------------------------------------------------------------
+# Weather fetch (wttr.in — free, no key required)
+# ---------------------------------------------------------------------------
+
+# wttr.in weather codes → our icon condition names
+_WTTR_CODE_MAP = {
+    113: "Clear",
+    116: "PartlyCloudy",
+    119: "Clouds", 122: "Clouds",
+    143: "Mist",   248: "Mist",  260: "Mist",
+    176: "Rain",   263: "Rain",  266: "Rain",
+    281: "Rain",   284: "Rain",  293: "Rain",
+    296: "Rain",   299: "Rain",  302: "Rain",
+    305: "Rain",   308: "Rain",  311: "Rain",
+    314: "Rain",   317: "Rain",  320: "Rain",
+    353: "Rain",   356: "Rain",  359: "Rain",
+    179: "Snow",   182: "Snow",  185: "Snow",
+    227: "Snow",   230: "Snow",  323: "Snow",
+    326: "Snow",   329: "Snow",  332: "Snow",
+    335: "Snow",   338: "Snow",  350: "Snow",
+    362: "Snow",   365: "Snow",  368: "Snow",
+    371: "Snow",   374: "Snow",  377: "Snow",
+    200: "Thunderstorm", 386: "Thunderstorm",
+    389: "Thunderstorm", 392: "Thunderstorm", 395: "Thunderstorm",
+}
+
+def fetch_weather(city: str = "Tel Aviv") -> dict:
+    url = f"https://wttr.in/{urllib.parse.quote(city)}?format=j1"
+    print(f"Fetching weather from wttr.in for {city}...")
+    try:
+        req = urllib.request.Request(url, headers={"User-Agent": "curl/7.0"})
+        with urllib.request.urlopen(req, timeout=8) as r:
+            data = json.loads(r.read())
+        cur = data["current_condition"][0]
+        code = int(cur["weatherCode"])
+        condition = _WTTR_CODE_MAP.get(code, "Mist")
+        desc = cur["weatherDesc"][0]["value"].lower()
+        temp = float(cur["temp_C"])
+        feels = float(cur["FeelsLikeC"])
+        humidity = int(cur["humidity"])
+        wind_mps = round(float(cur["windspeedKmph"]) / 3.6, 1)
+        print(f"  {temp}°C  {desc}  (code {code} → {condition})")
+        return {"condition": condition, "description": desc,
+                "temp": temp, "feels_like": feels,
+                "humidity": humidity, "wind_mps": wind_mps}
+    except Exception as e:
+        print(f"  fetch failed ({e}), using mock data")
+        return MOCK_WEATHER
+
+import urllib.parse  # needed by fetch_weather above
 
 # ---------------------------------------------------------------------------
 # Canvas
@@ -274,7 +327,7 @@ def main():
                         help="condition,temp,feels,humidity,wind  e.g. Rain,14,12,80,3.5")
     args = parser.parse_args()
 
-    wx = parse_weather_arg(args.weather) if args.weather else MOCK_WEATHER
+    wx = parse_weather_arg(args.weather) if args.weather else fetch_weather()
 
     img = render(wx)
     out = Path(args.out)
