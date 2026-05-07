@@ -2,123 +2,287 @@
 """
 preview.py — PC preview for hello_eink.ino
 
-Renders the same layout that will appear on the Seeed XIAO 7.5" ePaper Panel
-(800x480, 1-bit black/white) and saves it as preview.png.
+Renders the 800x480 1-bit layout:
+  Left  panel: Hello, World!
+  Right panel: Tel Aviv weather (mock data — matches what the device fetches live)
 
 Usage:
     pip install -r requirements.txt
     python preview.py           # saves preview.png
     python preview.py --show    # also opens the image
+    python preview.py --weather "Rain,14,12,80,3.5"  # override mock data
+      format: condition,temp,feels_like,humidity,wind_mps
+      conditions: Clear | Clouds | PartlyCloudy | Rain | Thunderstorm | Snow | Mist
 """
 
 import argparse
-import sys
+import math
 from pathlib import Path
 
 try:
     from PIL import Image, ImageDraw, ImageFont
 except ImportError:
-    sys.exit("Pillow not installed. Run: pip install -r requirements.txt")
-
-WIDTH  = 800
-HEIGHT = 480
+    raise SystemExit("Pillow not installed. Run: pip install -r requirements.txt")
 
 # ---------------------------------------------------------------------------
-# Font helpers
+# Canvas
+# ---------------------------------------------------------------------------
+WIDTH  = 800
+HEIGHT = 480
+DIVIDER_X = WIDTH // 2
+
+BLACK = 0
+WHITE = 255
+
+# ---------------------------------------------------------------------------
+# Fonts
 # ---------------------------------------------------------------------------
 
 def _load_font(size: int) -> ImageFont.FreeTypeFont:
-    """Try common monospace bold paths; fall back to Pillow default."""
     candidates = [
-        # Linux
         "/usr/share/fonts/truetype/freefont/FreeMonoBold.ttf",
         "/usr/share/fonts/truetype/dejavu/DejaVuSansMono-Bold.ttf",
-        # macOS
         "/Library/Fonts/Courier New Bold.ttf",
         "/System/Library/Fonts/Supplemental/Courier New Bold.ttf",
-        # Windows
         "C:/Windows/Fonts/courbd.ttf",
         "C:/Windows/Fonts/consola.ttf",
     ]
-    for path in candidates:
-        if Path(path).exists():
-            return ImageFont.truetype(path, size)
-    # Pillow built-in bitmap font (no size param)
+    for p in candidates:
+        if Path(p).exists():
+            return ImageFont.truetype(p, size)
     return ImageFont.load_default()
 
 
-def _text_size(draw: ImageDraw.Draw, text: str, font) -> tuple[int, int]:
-    bbox = draw.textbbox((0, 0), text, font=font)
-    return bbox[2] - bbox[0], bbox[3] - bbox[1]
+def _bbox(draw, text, font):
+    b = draw.textbbox((0, 0), text, font=font)
+    return b[2] - b[0], b[3] - b[1], b[0], b[1]   # w, h, off_x, off_y
 
 
-def _text_offset(draw: ImageDraw.Draw, text: str, font) -> tuple[int, int]:
-    """Return (left-bearing, top-bearing) for accurate centering."""
-    bbox = draw.textbbox((0, 0), text, font=font)
-    return bbox[0], bbox[1]
+def _centered_x(draw, text, font, left, right):
+    w, _, ox, _ = _bbox(draw, text, font)
+    return left + (right - left - w) // 2 - ox
 
 # ---------------------------------------------------------------------------
-# Drawing — mirrors drawContent() in hello_eink.ino
+# Icons  (mirror the Arduino primitive drawing)
 # ---------------------------------------------------------------------------
 
-def draw_content(draw: ImageDraw.Draw) -> None:
-    BLACK = 0
-    WHITE = 255
+def _draw_circle_outline(draw, cx, cy, r, width=3):
+    for t in range(width):
+        draw.ellipse([cx - r + t, cy - r + t, cx + r - t, cy + r - t], outline=BLACK)
 
+
+def draw_sun(draw, cx, cy, r):
+    inner = r // 2
+    # rays
+    for deg in range(0, 360, 45):
+        rad = math.radians(deg)
+        x1 = cx + int((inner + 4) * math.cos(rad))
+        y1 = cy + int((inner + 4) * math.sin(rad))
+        x2 = cx + int(r * math.cos(rad))
+        y2 = cy + int(r * math.sin(rad))
+        draw.line([x1, y1, x2, y2], fill=BLACK, width=3)
+    # disc
+    draw.ellipse([cx - inner, cy - inner, cx + inner, cy + inner], fill=BLACK)
+    core = r // 3
+    draw.ellipse([cx - core, cy - core, cx + core, cy + core], fill=WHITE)
+
+
+def draw_cloud(draw, cx, cy, r, fill=BLACK, outline_only=False):
+    br = r * 5 // 12
+    parts = [
+        (cx - br, cy,      br),
+        (cx + br, cy,      br),
+        (cx,      cy - br // 2, br * 3 // 2),
+    ]
+    for px, py, pr in parts:
+        draw.ellipse([px - pr, py - pr, px + pr, py + pr],
+                     fill=fill if not outline_only else None,
+                     outline=BLACK if outline_only else None)
+    draw.rectangle([cx - 2*br, cy, cx + 2*br, cy + br], fill=fill)
+    if not outline_only:
+        # re-draw top parts to clean up rectangle overlap
+        for px, py, pr in parts:
+            draw.ellipse([px - pr + 3, py - pr + 3, px + pr - 3, py + pr - 3], fill=fill)
+
+
+def draw_cloud_outline(draw, cx, cy, r):
+    """Draw a cloud as a filled black shape with a white inset (outline effect)."""
+    draw_cloud(draw, cx, cy, r, fill=BLACK)
+    draw_cloud(draw, cx, cy, r - 4, fill=WHITE)
+
+
+def draw_partly_cloudy(draw, cx, cy, r):
+    draw_sun(draw, cx - r // 4, cy - r // 4, r * 3 // 5)
+    draw_cloud_outline(draw, cx + r // 5, cy + r // 5, r * 3 // 5)
+
+
+def draw_rain(draw, cx, cy, r):
+    draw_cloud_outline(draw, cx, cy - r // 5, r * 4 // 5)
+    drops = 5
+    for i in range(drops):
+        dx = cx - r // 2 + i * (r // (drops - 1))
+        dy = cy + r // 3 + (i % 2) * 8
+        draw.line([dx, dy, dx - 4, dy + 14], fill=BLACK, width=2)
+
+
+def draw_thunderstorm(draw, cx, cy, r):
+    draw_cloud_outline(draw, cx, cy - r // 4, r * 4 // 5)
+    bx, by = cx, cy + r // 5
+    draw.polygon([(bx-10, by), (bx+5, by), (bx, by+18)], fill=BLACK)
+    draw.polygon([(bx, by+12), (bx+14, by+12), (bx+4, by+30)], fill=BLACK)
+
+
+def draw_snow(draw, cx, cy, r):
+    for deg in range(0, 360, 60):
+        rad = math.radians(deg)
+        draw.line([cx, cy, cx + int(r * math.cos(rad)), cy + int(r * math.sin(rad))],
+                  fill=BLACK, width=3)
+    cr = r // 6
+    draw.ellipse([cx - cr, cy - cr, cx + cr, cy + cr], fill=BLACK)
+
+
+def draw_mist(draw, cx, cy, r):
+    for i in range(-2, 3):
+        y = cy + i * (r // 4)
+        draw.line([cx - r, y, cx + r, y], fill=BLACK, width=3)
+
+
+ICON_MAP = {
+    "Clear":        draw_sun,
+    "PartlyCloudy": draw_partly_cloudy,
+    "Clouds":       draw_cloud_outline,
+    "Rain":         draw_rain,
+    "Drizzle":      draw_rain,
+    "Thunderstorm": draw_thunderstorm,
+    "Snow":         draw_snow,
+    "Mist":         draw_mist,
+    "Fog":          draw_mist,
+    "Haze":         draw_mist,
+}
+
+# ---------------------------------------------------------------------------
+# Panels
+# ---------------------------------------------------------------------------
+
+def draw_hello_panel(draw, font_large, font_small):
+    left, right = 18, DIVIDER_X - 8
+
+    title = "Hello, World!"
+    w, h, ox, oy = _bbox(draw, title, font_large)
+    cx = left + (right - left - w) // 2 - ox
+    cy = HEIGHT // 2 - h - 10 - oy
+    draw.text((cx, cy), title, fill=BLACK, font=font_large)
+
+    sub = 'Seeed XIAO 7.5" ePaper'
+    w2, _, ox2, _ = _bbox(draw, sub, font_small)
+    draw.text((left + (right - left - w2) // 2 - ox2, cy + h + 18),
+              sub, fill=BLACK, font=font_small)
+
+    rule_len = 200
+    rule_x = left + (right - left - rule_len) // 2
+    rule_y = cy + h + 46
+    draw.line([rule_x, rule_y, rule_x + rule_len, rule_y], fill=BLACK, width=1)
+
+
+def draw_weather_panel(draw, font_large, font_small, wx: dict):
+    left  = DIVIDER_X + 10
+    right = WIDTH - 18
+    pw    = right - left
+
+    # City
+    city = "Tel Aviv"
+    w, _, ox, _ = _bbox(draw, city, font_small)
+    draw.text((left + (pw - w) // 2 - ox, 40), city, fill=BLACK, font=font_small)
+
+    # Icon
+    icon_cx, icon_cy, icon_r = left + pw // 2, 165, 60
+    icon_fn = ICON_MAP.get(wx["condition"], draw_mist)
+    icon_fn(draw, icon_cx, icon_cy, icon_r)
+
+    # Temperature
+    temp_str = f"{wx['temp']:.0f}°C"
+    w, _, ox, _ = _bbox(draw, temp_str, font_large)
+    draw.text((left + (pw - w) // 2 - ox, 255), temp_str, fill=BLACK, font=font_large)
+
+    # Description
+    desc = wx["description"]
+    w, _, ox, _ = _bbox(draw, desc, font_small)
+    draw.text((left + (pw - w) // 2 - ox, 305), desc, fill=BLACK, font=font_small)
+
+    # Detail lines
+    line1 = f"Feels {wx['feels_like']:.0f}°C"
+    line2 = f"Hum {wx['humidity']}%  Wind {wx['wind_mps']:.1f}m/s"
+    for i, line in enumerate([line1, line2]):
+        w, _, ox, _ = _bbox(draw, line, font_small)
+        draw.text((left + (pw - w) // 2 - ox, 348 + i * 32),
+                  line, fill=BLACK, font=font_small)
+
+# ---------------------------------------------------------------------------
+# Main canvas
+# ---------------------------------------------------------------------------
+
+def render(wx: dict) -> Image.Image:
+    img  = Image.new("L", (WIDTH, HEIGHT), WHITE)
+    draw = ImageDraw.Draw(img)
+
+    font_large = _load_font(48)
+    font_small = _load_font(22)
+
+    # Background
     draw.rectangle([0, 0, WIDTH - 1, HEIGHT - 1], fill=WHITE)
 
-    # Outer border (2 px wide)
+    # Border
     draw.rectangle([8,  8,  WIDTH - 9,  HEIGHT - 9],  outline=BLACK, width=1)
     draw.rectangle([10, 10, WIDTH - 11, HEIGHT - 11], outline=BLACK, width=1)
 
-    font_title = _load_font(48)   # ~18pt at 72 dpi → ~48px for a screen preview
-    font_sub   = _load_font(24)
+    # Divider
+    draw.line([DIVIDER_X, 18, DIVIDER_X, HEIGHT - 19], fill=BLACK, width=1)
 
-    title    = "Hello, World!"
-    subtitle = 'Seeed XIAO 7.5" ePaper'
+    draw_hello_panel(draw, font_large, font_small)
+    draw_weather_panel(draw, font_large, font_small, wx)
 
-    tw, th = _text_size(draw, title, font_title)
-    tx_off, ty_off = _text_offset(draw, title, font_title)
-
-    cx = (WIDTH  - tw) // 2 - tx_off
-    cy = (HEIGHT // 2) - th // 2 - ty_off - 20
-
-    draw.text((cx, cy), title, fill=BLACK, font=font_title)
-
-    sw, sh = _text_size(draw, subtitle, font_sub)
-    sx_off, _ = _text_offset(draw, subtitle, font_sub)
-    draw.text(((WIDTH - sw) // 2 - sx_off, cy + 80), subtitle, fill=BLACK, font=font_sub)
-
-    # Decorative horizontal rule
-    rule_y = cy + 120
-    rule_x = (WIDTH - 300) // 2
-    draw.line([(rule_x, rule_y), (rule_x + 300, rule_y)], fill=BLACK, width=1)
-
+    return img.convert("1")
 
 # ---------------------------------------------------------------------------
-# Main
-# ---------------------------------------------------------------------------
 
-def main() -> None:
-    parser = argparse.ArgumentParser(description="Preview hello_eink layout")
-    parser.add_argument("--show", action="store_true", help="Open the image after saving")
-    parser.add_argument("--out",  default="preview.png", help="Output file (default: preview.png)")
+MOCK_WEATHER = {
+    "condition":   "Clear",
+    "description": "clear sky",
+    "temp":        26.0,
+    "feels_like":  25.0,
+    "humidity":    65,
+    "wind_mps":    4.2,
+}
+
+def parse_weather_arg(s: str) -> dict:
+    parts = s.split(",")
+    return {
+        "condition":   parts[0],
+        "description": parts[0].lower(),
+        "temp":        float(parts[1]),
+        "feels_like":  float(parts[2]),
+        "humidity":    int(parts[3]),
+        "wind_mps":    float(parts[4]),
+    }
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--show",    action="store_true")
+    parser.add_argument("--out",     default="preview.png")
+    parser.add_argument("--weather", default=None,
+                        help="condition,temp,feels,humidity,wind  e.g. Rain,14,12,80,3.5")
     args = parser.parse_args()
 
-    # 1-bit image (like the real display)
-    img  = Image.new("L", (WIDTH, HEIGHT), 255)
-    draw = ImageDraw.Draw(img)
-    draw_content(draw)
+    wx = parse_weather_arg(args.weather) if args.weather else MOCK_WEATHER
 
-    # Quantise to strict 1-bit to show exactly what the display renders
-    img_1bit = img.convert("1")
-
+    img = render(wx)
     out = Path(args.out)
-    img_1bit.save(out)
-    print(f"Saved {out}  ({WIDTH}x{HEIGHT}, 1-bit B&W)")
+    img.save(out)
+    print(f"Saved {out}  ({WIDTH}x{HEIGHT}, 1-bit)")
 
     if args.show:
-        img_1bit.show()
+        img.show()
 
 
 if __name__ == "__main__":
