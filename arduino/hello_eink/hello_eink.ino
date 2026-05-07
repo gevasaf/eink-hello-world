@@ -16,8 +16,8 @@
  *   MOSI  D10 (GPIO10)  <- SPI data  (hardware SPI)
  *   CS    D1  (GPIO3)
  *   DC    D3  (GPIO5)
- *   RST   D2  (GPIO4)
- *   BUSY  D4  (GPIO6)
+ *   RST   D0  (GPIO2)
+ *   BUSY  D2  (GPIO4)
  *
  * If the display doesn't respond, check these pin numbers against the
  * silkscreen on your driver board and adjust the #defines below.
@@ -30,8 +30,8 @@
 // ---- Pin definitions (adjust if your board differs) --------------------
 #define EPD_CS   D1   // GPIO3
 #define EPD_DC   D3   // GPIO5
-#define EPD_RST  D2   // GPIO4
-#define EPD_BUSY D4   // GPIO6
+#define EPD_RST  D0   // GPIO2
+#define EPD_BUSY D2   // GPIO4
 // ------------------------------------------------------------------------
 
 // 7.5" 800x480, UC8179 (GD7965) controller
